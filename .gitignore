@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.buildenv/
+venv/
+build/
+dist/
+*.spec
+demo-data/
+token.txt
+agent.log
+config.json
