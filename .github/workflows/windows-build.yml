@@ -58,6 +58,14 @@ jobs:
             $body = @{action='pointer';kind='click';x=0.5;y=0.5;bounds=@(0,0,960,540);confirm=$true} | ConvertTo-Json
             $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
             if (-not $r.ok) { throw 'Pointer failed' }
+            $body = @{action='drag';bounds=@(0,0,960,540);x=0.1;y=0.1;end_x=0.8;end_y=0.8;confirm=$true} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            if (-not $r.ok) { throw 'Drag failed' }
+            $body = @{action='clipboard_write';text='robo-test';confirm=$true} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            $body = @{action='clipboard_read';confirm=$true} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            if ($r.data.text -ne 'robo-test') { throw 'Clipboard failed' }
             $r = Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/status' -SkipHttpErrorCheck
             if ($r.StatusCode -ne 401) { throw 'Unauthenticated request was not rejected' }
           } finally {

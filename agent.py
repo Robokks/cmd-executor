@@ -6,8 +6,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from collections import deque
 
-VERSION = '1.2.0'
-from remote import capture, keyboard_events, pointer_events, send_events, foreground, desktop_bounds, prepare_dpi
+VERSION = '1.3.0'
+from remote import capture, keyboard_events, pointer_events, send_events, foreground, desktop_bounds, prepare_dpi, drag_events, send_drag, clipboard_win, validate_clipboard
 BASE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 DATA = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'RoBoRemotePC'
 CGNAT = ipaddress.ip_network('100.64.0.0/10')
@@ -100,7 +100,9 @@ def parse_command(text,cfg):
     raise ValueError('Unknown command. Use a configured shortcut or “open folder D:\\path”.')
 
 class WindowsBackend:
-    def screenshot(self,live=False): return capture(False,live)
+    def screenshot(self,live=False,quality='balanced'): return capture(False,live,quality)
+    def drag(self,events): send_drag(events)
+    def clipboard(self,value=None): return clipboard_win(value)
     def foreground(self): return foreground()
     def bounds(self): return desktop_bounds()
     def input(self,events): send_events(events)
@@ -169,7 +171,11 @@ class WindowsBackend:
         return 'Windows power action requested.'
 
 class DemoBackend:
-    def screenshot(self,live=False): return capture(True,live)
+    def screenshot(self,live=False,quality='balanced'): return capture(True,live,quality)
+    def drag(self,events): pass
+    def clipboard(self,value=None):
+        if value is not None:self.clip=value;return None
+        return getattr(self,'clip','')
     def foreground(self): return {'id':'demo','title':'Demo window'}
     def bounds(self): return (0,0,960,540)
     def input(self,events): pass
@@ -206,18 +212,27 @@ class Controller:
         if action=='status': return {'message':'Agent is responding.','status':self.status()}
         if action=='processes': return {'message':'Visible-window process list.','processes':self.backend.processes()}
         with self.lock:
-            if action in ('screenshot','foreground','keyboard','pointer'):
+            if action in ('screenshot','foreground','keyboard','pointer','drag','clipboard_read','clipboard_write'):
                 if not (self.demo or self.cfg.get('allow_remote_control') is True):
                     raise ValueError('Remote desktop disabled. Enable locally in config.json or launch with --remote-control.')
                 if action=='foreground':
                     return {'message':'Active window checked.','foreground':self.backend.foreground()}
                 if action=='screenshot':
                     now=time.monotonic()
-                    if now-self.last_capture<0.3: raise ValueError('Capture rate limited. Try again.')
+                    if now-self.last_capture<0.20: raise ValueError('Capture rate limited. Try again.')
                     self.last_capture=now
-                    frame=self.backend.screenshot(request.get('live') is True)
+                    frame=self.backend.screenshot(request.get('live') is True,request.get('quality','balanced'))
                     return {'message':'Screenshot captured.','screenshot':frame,'foreground':self.backend.foreground()}
                 if request.get('confirm') is not True: raise ValueError('Enable remote input for this session first.')
+                if action=='clipboard_read':
+                    return {'message':'Clipboard text received.','text':self.backend.clipboard()}
+                if action=='clipboard_write':
+                    value=request.get('text');validate_clipboard(value);self.backend.clipboard(value)
+                    return {'message':'PC clipboard updated.'}
+                if action=='drag':
+                    if request.get('bounds')!=list(self.backend.bounds()):raise ValueError('Display layout changed. Refresh screenshot.')
+                    self.backend.drag(drag_events(request))
+                    return {'message':'Drag completed.','foreground':self.backend.foreground()}
                 if action=='keyboard':
                     events=keyboard_events(request); target=self.backend.foreground()
                     if not target['id'] or request.get('target')!=target: raise ValueError('Active window changed. Refresh the screen or window before typing.')

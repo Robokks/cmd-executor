@@ -20,12 +20,13 @@ function syncRemote(){
  for(const b of $('keypad').children)b.disabled=!armed||!activeTarget?.id;
  for(const b of $('modifiers').children)b.disabled=!armed;
  for(const id of ['sendText','sendEnter'])$(id).disabled=!armed||!activeTarget?.id;
- for(const id of ['scrollUp','scrollDown'])$(id).disabled=!armed||!frame;
+ for(const id of ['scrollUp','scrollDown','padLeft','padRight','padDouble','padUp','padDown'])$(id).disabled=!armed||!frame;
+ for(const id of ['clipRead','clipWrite'])$(id).disabled=!armed;
  for(const id of ['saveScreen','shareScreen'])$(id).disabled=!still;
 }
 function target(t){activeTarget=t;$('activeWindow').textContent=t?.title||'No active window';syncRemote();}
 function stopLive(){liveOn=false;clearTimeout(liveTimer);liveTimer=null;$('live').textContent='Start live view';}
-function resetRemote(){generation++;stopLive();frame=null;still=null;activeTarget=null;lastPoint={x:.5,y:.5};mods.clear();$('remoteEnable').checked=false;$('screenImage').removeAttribute('src');$('screenImage').hidden=true;$('screenEmpty').hidden=false;$('screenInfo').textContent='';$('keyboardInfo').textContent='';$('keyboardText').value='';$('activeWindow').textContent='No active window checked';for(const b of $('modifiers').children)b.setAttribute('aria-pressed','false');syncRemote();}
+function resetRemote(){generation++;stopLive();setExpanded(false);$('clipText').value='';$('clipInfo').textContent='';padPending={dx:0,dy:0};frame=null;still=null;activeTarget=null;lastPoint={x:.5,y:.5};mods.clear();$('remoteEnable').checked=false;$('screenImage').removeAttribute('src');$('screenImage').hidden=true;$('screenEmpty').hidden=false;$('screenInfo').textContent='';$('keyboardInfo').textContent='';$('keyboardText').value='';$('activeWindow').textContent='No active window checked';for(const b of $('modifiers').children)b.setAttribute('aria-pressed','false');syncRemote();}
 function displayFrame(d){frame=d.screenshot;if(frame.image.startsWith('data:image/png;'))still=frame;$('screenImage').src=frame.image;$('screenImage').hidden=false;$('screenEmpty').hidden=true;$('screenInfo').textContent=(frame.demo?'SIMULATION · ':'')+frame.width+' × '+frame.height+' · '+new Date().toLocaleTimeString();target(d.foreground);}
 async function remote(body,statusId,cb,quiet=false){
  if(busy||remoteBusy||!token)return false;
@@ -35,15 +36,15 @@ async function remote(body,statusId,cb,quiet=false){
  finally{remoteBusy=false;syncRemote();}
 }
 $('capture').onclick=()=>{stopLive();remote({action:'screenshot'},'screenInfo',displayFrame);};
-async function liveTick(){if(!liveOn)return;await remote({action:'screenshot',live:true},'screenInfo',displayFrame,true);if(liveOn)liveTimer=setTimeout(liveTick,900);}
+async function liveTick(){if(!liveOn)return;if(!gesture&&!padGesture&&!padPending.dx&&!padPending.dy)await remote({action:'screenshot',live:true,quality:$('quality').value},'screenInfo',displayFrame,true);if(liveOn)liveTimer=setTimeout(liveTick,({fast:250,balanced:500,sharp:850})[$('quality').value]);}
 $('live').onclick=()=>{if(liveOn){stopLive();return;}liveOn=true;$('live').textContent='Stop live view';liveTick();};
 function filename(){return 'RoBo-PC-'+new Date().toISOString().replace(/[:.]/g,'-')+'.png';}
 function download(){if(!still)return;const a=document.createElement('a');a.href=still.image;a.download=filename();document.body.append(a);a.click();a.remove();}
 $('saveScreen').onclick=download;
 $('shareScreen').onclick=async()=>{if(!still)return;try{const bytes=Uint8Array.from(atob(still.image.split(',')[1]),c=>c.charCodeAt(0));const f=new File([bytes],filename(),{type:'image/png'});if(navigator.share&&navigator.canShare&&navigator.canShare({files:[f]}))await navigator.share({files:[f],title:'PC screenshot'});else{download();$('screenInfo').textContent='Share unavailable in this browser context. Use the downloaded PNG in Files/Gallery.';}}catch(e){if(e.name!=='AbortError')$('screenInfo').textContent=e.message;}};
-$('remoteEnable').onchange=()=>{if($('remoteEnable').checked&&!confirm('Enable full desktop mouse and keyboard input on your PC?'))$('remoteEnable').checked=false;if(!$('remoteEnable').checked){mods.clear();for(const b of $('modifiers').children)b.setAttribute('aria-pressed','false');}syncRemote();};
+$('remoteEnable').onchange=()=>{if($('remoteEnable').checked&&!confirm('Enable full desktop mouse and keyboard input on your PC?'))$('remoteEnable').checked=false;if(!$('remoteEnable').checked){padPending={dx:0,dy:0};mods.clear();for(const b of $('modifiers').children)b.setAttribute('aria-pressed','false');}syncRemote();};
 function pointer(kind,p,delta){if(!$('remoteEnable').checked||!frame)return;remote({action:'pointer',confirm:true,bounds:frame.bounds,kind,...p,delta},'keyboardInfo',d=>target(d.foreground));}
-$('screenImage').onclick=e=>{const r=e.currentTarget.getBoundingClientRect();if(!r.width||!r.height)return;lastPoint={x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};pointer($('mouseMode').value,lastPoint);};
+$('screenImage').onclick=e=>{const r=e.currentTarget.getBoundingClientRect();if(!r.width||!r.height||$('mouseMode').value==='drag')return;lastPoint={x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};pointer($('mouseMode').value,lastPoint);};
 $('scrollUp').onclick=()=>pointer('scroll',lastPoint,120);$('scrollDown').onclick=()=>pointer('scroll',lastPoint,-120);
 $('focusCheck').onclick=()=>remote({action:'foreground'},'keyboardInfo',d=>target(d.foreground));
 async function sendKeys(body){if(!$('remoteEnable').checked||!activeTarget?.id)return false;return remote({action:'keyboard',confirm:true,target:activeTarget,...body},'keyboardInfo',d=>target(d.foreground));}
@@ -52,4 +53,26 @@ $('sendText').onclick=()=>sendText(false);$('sendEnter').onclick=()=>sendText(tr
 for(const m of ['ctrl','alt','shift','win']){const b=text('button',m.toUpperCase());b.setAttribute('aria-pressed','false');b.onclick=()=>{if(mods.has(m))mods.delete(m);else mods.add(m);b.setAttribute('aria-pressed',String(mods.has(m)));};$('modifiers').append(b);}
 const keys=[['Esc','escape'],['Tab','tab'],['Enter','enter'],['⌫','backspace'],['Del','delete'],['Space','space'],['←','left'],['↑','up'],['↓','down'],['→','right'],['Home','home'],['End','end'],['PgUp','pageup'],['PgDn','pagedown'],...Array.from({length:12},(_,i)=>['F'+(i+1),'f'+(i+1)]),...Array.from('abcdefghijklmnopqrstuvwxyz0123456789',k=>[k.toUpperCase(),k])];
 for(const [label,key] of keys){const b=text('button',label);b.onclick=async()=>{if(await sendKeys({mode:'key',key,mods:[...mods]})){mods.clear();for(const x of $('modifiers').children)x.setAttribute('aria-pressed','false');}};$('keypad').append(b);}
+syncRemote();
+
+function setExpanded(on){$('remotePanel').classList.toggle('expanded',on);document.body.classList.toggle('remote-expanded',on);$('fullScreen').textContent=on?'Exit expanded view':'Expand desktop';}
+$('fullScreen').onclick=()=>setExpanded(!$('remotePanel').classList.contains('expanded'));
+$('mouseMode').onchange=()=>{$('screenImage').classList.toggle('drag-mode',$('mouseMode').value==='drag');};
+let gesture=null,padGesture=null,padPending={dx:0,dy:0},padTimer=null;
+function point(e){const r=$('screenImage').getBoundingClientRect();return {x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};}
+$('screenImage').onpointerdown=e=>{if($('mouseMode').value!=='drag'||!$('remoteEnable').checked||!frame)return;e.preventDefault();gesture={id:e.pointerId,point:point(e),bounds:frame.bounds};e.currentTarget.setPointerCapture(e.pointerId);};
+$('screenImage').onpointerup=e=>{if(!gesture||gesture.id!==e.pointerId)return;const g=gesture;gesture=null;const end=point(e);if(!$('remoteEnable').checked)return;remote({action:'drag',confirm:true,bounds:g.bounds,...g.point,end_x:end.x,end_y:end.y},'keyboardInfo',d=>target(d.foreground));};
+$('screenImage').onpointercancel=()=>{gesture=null;};
+function padAction(kind,extra={}){if(!$('remoteEnable').checked||!frame)return Promise.resolve(false);return remote({action:'pointer',kind,confirm:true,bounds:frame.bounds,...extra},'keyboardInfo',d=>target(d.foreground),true);}
+async function flushPad(){padTimer=null;if(!$('remoteEnable').checked||!frame){padPending={dx:0,dy:0};return;}if(busy||remoteBusy){padTimer=setTimeout(flushPad,60);return;}const dx=Math.max(-500,Math.min(500,padPending.dx)),dy=Math.max(-500,Math.min(500,padPending.dy));if(!dx&&!dy)return;padPending.dx-=dx;padPending.dy-=dy;await padAction('relative',{dx,dy});if(padPending.dx||padPending.dy)padTimer=setTimeout(flushPad,50);}
+function schedulePad(){if(padTimer===null)padTimer=setTimeout(flushPad,50);}
+$('touchpad').onpointerdown=e=>{if(!$('remoteEnable').checked||!frame||padGesture)return;e.preventDefault();padGesture={id:e.pointerId,x:e.clientX,y:e.clientY,moved:0};e.currentTarget.setPointerCapture(e.pointerId);};
+$('touchpad').onpointermove=e=>{if(!padGesture||padGesture.id!==e.pointerId)return;const dx=e.clientX-padGesture.x,dy=e.clientY-padGesture.y;padGesture.x=e.clientX;padGesture.y=e.clientY;padGesture.moved+=Math.abs(dx)+Math.abs(dy);padPending.dx=Math.max(-1500,Math.min(1500,padPending.dx+Math.round(dx*2)));padPending.dy=Math.max(-1500,Math.min(1500,padPending.dy+Math.round(dy*2)));schedulePad();};
+$('touchpad').onpointerup=e=>{if(!padGesture||padGesture.id!==e.pointerId)return;const g=padGesture;padGesture=null;if(g.moved<5){padPending={dx:0,dy:0};padAction('current_click');}};
+$('touchpad').onpointercancel=()=>{padGesture=null;padPending={dx:0,dy:0};};
+$('padLeft').onclick=()=>padAction('current_click');$('padRight').onclick=()=>padAction('current_right');$('padDouble').onclick=()=>padAction('current_double');$('padUp').onclick=()=>padAction('current_scroll',{delta:120});$('padDown').onclick=()=>padAction('current_scroll',{delta:-120});
+$('clipRead').onclick=()=>{if(!$('remoteEnable').checked||!confirm('Read text from the PC clipboard?'))return;remote({action:'clipboard_read',confirm:true},'clipInfo',d=>{$('clipText').value=d.text;});};
+$('clipWrite').onclick=()=>{if(!$('remoteEnable').checked||!confirm('Replace the PC clipboard with this text?'))return;remote({action:'clipboard_write',confirm:true,text:$('clipText').value},'clipInfo',()=>{});};
+$('clipCopy').onclick=async()=>{try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText($('clipText').value);$('clipInfo').textContent='Copied on phone.';return;}}catch(e){}$('clipText').focus();$('clipText').select();$('clipInfo').textContent='Select Copy using the phone selection menu.';};
+$('clipClear').onclick=()=>{$('clipText').value='';$('clipInfo').textContent='Local text cleared.';};
 syncRemote();

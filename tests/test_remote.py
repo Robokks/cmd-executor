@@ -36,3 +36,31 @@ class RemoteTests(unittest.TestCase):
     def test_screenshot_command(self):
         self.assertTrue(self.c.execute({'action':'command','text':'take screenshot'})['screenshot']['demo'])
         with self.assertRaises(ValueError):self.c.execute({'action':'screenshot'})
+
+class ExtraRemoteTests(unittest.TestCase):
+    def setUp(self):self.c=Controller(copy.deepcopy(DEFAULT),DemoBackend(),True)
+    def test_drag_events(self):
+        from remote import drag_events
+        e=drag_events({'x':.1,'y':.1,'end_x':.8,'end_y':.9})
+        self.assertEqual(e[1].mi.dwFlags,2);self.assertEqual(e[-1].mi.dwFlags,4)
+        self.assertEqual(e[-2].mi.dx,round(.8*65535))
+        with self.assertRaises(ValueError):drag_events({'x':0,'y':0,'end_x':2,'end_y':1})
+    def test_relative_pointer(self):
+        e=pointer_events({'kind':'relative','dx':-50,'dy':40})
+        self.assertEqual((e[0].mi.dx,e[0].mi.dy),(-50,40))
+        with self.assertRaises(ValueError):pointer_events({'kind':'relative','dx':501,'dy':0})
+        self.assertEqual(len(pointer_events({'kind':'current_double'})),4)
+    def test_clipboard_roundtrip(self):
+        self.c.execute({'action':'clipboard_write','confirm':True,'text':'Tamil தமிழ் 😀'})
+        r=self.c.execute({'action':'clipboard_read','confirm':True})
+        self.assertEqual(r['text'],'Tamil தமிழ் 😀');self.assertEqual(len(self.c.history),0)
+        with self.assertRaises(ValueError):self.c.execute({'action':'clipboard_read'})
+        with self.assertRaises(ValueError):self.c.execute({'action':'clipboard_write','confirm':True,'text':'\0'})
+    def test_quality(self):
+        self.assertTrue(capture(True,True,'fast')['image'].startswith('data:image/jpeg'))
+        with self.assertRaises(ValueError):capture(True,True,'bad')
+    def test_drag_gate(self):
+        b={'action':'drag','bounds':[0,0,960,540],'x':.1,'y':.1,'end_x':.9,'end_y':.9}
+        with self.assertRaises(ValueError):self.c.execute(b)
+        self.c.execute(dict(b,confirm=True))
+        with self.assertRaises(ValueError):self.c.execute(dict(b,confirm=True,bounds=[0,0,1,1]))
