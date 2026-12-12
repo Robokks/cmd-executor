@@ -1,0 +1,59 @@
+name: Windows build and tests
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Unit and API tests
+        run: python -m unittest discover -s tests -v
+      - name: JavaScript syntax check
+        run: node --check web/app.js
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m PyInstaller --noconfirm --clean --onefile --name RoBoRemotePC --add-data "web;web" agent.py
+      - name: Smoke test packaged EXE (simulation, loopback only)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'robo-smoke'
+          $p = Start-Process -FilePath .\dist\RoBoRemotePC.exe -ArgumentList ('--demo --data-dir "{0}" --port 18765' -f $dir) -PassThru
+          try {
+            $ok = $false
+            for ($i=0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $token = (Get-Content (Join-Path $dir 'token.txt') -Raw).Trim()
+                $headers = @{Authorization="Bearer $token"}
+                $r = Invoke-RestMethod -Uri 'http://127.0.0.1:18765/api/status' -Headers $headers -TimeoutSec 2
+                if ($r.ok -and $r.data.demo) { $ok=$true; break }
+              } catch { }
+            }
+            if (-not $ok) { throw 'Packaged agent failed startup' }
+            foreach ($path in @('/', '/app.js', '/style.css')) {
+              $r = Invoke-WebRequest -Uri ("http://127.0.0.1:18765" + $path) -TimeoutSec 5
+              if ($r.StatusCode -ne 200 -or -not $r.Content) { throw "Missing packaged asset $path" }
+            }
+            foreach ($cmd in @('Open Claude','Open ChatGPT','Open LabVIEW')) {
+              $body = @{action='command';text=$cmd} | ConvertTo-Json
+              $r = Invoke-RestMethod -Uri 'http://127.0.0.1:18765/api/execute' -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+              if (-not $r.ok -or $r.data.message -notlike 'DEMO:*') { throw "Command smoke test failed: $cmd" }
+            }
+            $r = Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/status' -SkipHttpErrorCheck
+            if ($r.StatusCode -ne 401) { throw 'Unauthenticated request was not rejected' }
+          } finally {
+            if (-not $p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoBoRemotePC-Windows-x64
+          path: dist/RoBoRemotePC.exe
+          if-no-files-found: error
