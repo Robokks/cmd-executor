@@ -6,7 +6,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from collections import deque
 
-VERSION = '1.0.0'
+VERSION = '1.2.0'
+from remote import capture, keyboard_events, pointer_events, send_events, foreground, desktop_bounds, prepare_dpi
 BASE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 DATA = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'RoBoRemotePC'
 CGNAT = ipaddress.ip_network('100.64.0.0/10')
@@ -14,7 +15,7 @@ LOG = logging.getLogger('robo')
 MAX_BODY = 8192
 
 DEFAULT = {
- 'port': 8765, 'allow_power_actions': False,
+ 'port': 8765, 'allow_power_actions': False, 'allow_remote_control': False,
  'apps': [
   {'id':'claude','name':'Claude','type':'start_app','match':['Claude','Claude Desktop'],'fallback':'https://claude.ai/new','aliases':['claude desktop']},
   {'id':'chatgpt','name':'ChatGPT','type':'start_app','match':['ChatGPT'],'fallback':'https://chatgpt.com/','aliases':['chat gpt','chatgpt desktop']},
@@ -82,6 +83,7 @@ def normalized(s): return ' '.join(s.casefold().strip().split())
 def parse_command(text,cfg):
     text=text.strip(); n=normalized(text)
     if not n: raise ValueError('Enter a command.')
+    if n in ('screenshot','take screenshot','take a screenshot','capture screen'): return {'action':'screenshot'}
     if n in ('status','check status','pc status','check pc'): return {'action':'status'}
     if n in ('list running apps','list processes','running apps'): return {'action':'processes'}
     if n in ('lock','lock pc','restart','restart pc','shutdown','shutdown pc'):
@@ -98,8 +100,13 @@ def parse_command(text,cfg):
     raise ValueError('Unknown command. Use a configured shortcut or “open folder D:\\path”.')
 
 class WindowsBackend:
+    def screenshot(self,live=False): return capture(False,live)
+    def foreground(self): return foreground()
+    def bounds(self): return desktop_bounds()
+    def input(self,events): send_events(events)
     def __init__(self):
         if os.name != 'nt': raise RuntimeError('The real launcher requires Windows.')
+        prepare_dpi()
         self.windows=Path(os.environ.get('SystemRoot',r'C:\Windows')); self.system=self.windows/'System32'
     def launch(self,exe,args=(),cwd=None):
         subprocess.Popen([str(exe),*map(str,args)],cwd=cwd,close_fds=True)
@@ -162,6 +169,10 @@ class WindowsBackend:
         return 'Windows power action requested.'
 
 class DemoBackend:
+    def screenshot(self,live=False): return capture(True,live)
+    def foreground(self): return {'id':'demo','title':'Demo window'}
+    def bounds(self): return (0,0,960,540)
+    def input(self,events): pass
     def app(self,item): return 'DEMO: launch '+item['name']
     def folder(self,path): return 'DEMO: open '+str(path)
     def script(self,item): return 'DEMO: run '+item['name']
@@ -170,10 +181,10 @@ class DemoBackend:
 
 class Controller:
     def __init__(self,cfg,backend,demo=False):
-        self.cfg=cfg; self.backend=backend; self.demo=demo; self.history=deque(maxlen=100); self.lock=threading.Lock(); self.started=time.monotonic()
+        self.cfg=cfg; self.backend=backend; self.demo=demo; self.history=deque(maxlen=100); self.lock=threading.Lock(); self.started=time.monotonic(); self.last_capture=0
     def status(self): return {'version':VERSION,'computer':os.environ.get('COMPUTERNAME','Local computer'),'demo':self.demo,'uptime_s':int(time.monotonic()-self.started)}
     def catalog(self):
-        return {g:[{k:i[k] for k in ('id','name')} for i in self.cfg[g]] for g in ('apps','folders','scripts')} | {'allow_power_actions':self.cfg.get('allow_power_actions') is True}
+        return {g:[{k:i[k] for k in ('id','name')} for i in self.cfg[g]] for g in ('apps','folders','scripts')} | {'allow_power_actions':self.cfg.get('allow_power_actions') is True,'allow_remote_control':self.cfg.get('allow_remote_control') is True or self.demo}
     def folder_path(self,raw,restrict):
         expanded=expand(raw)
         if expanded.startswith(('\\\\','//')): raise ValueError('Network and device paths are not allowed.')
@@ -195,6 +206,27 @@ class Controller:
         if action=='status': return {'message':'Agent is responding.','status':self.status()}
         if action=='processes': return {'message':'Visible-window process list.','processes':self.backend.processes()}
         with self.lock:
+            if action in ('screenshot','foreground','keyboard','pointer'):
+                if not (self.demo or self.cfg.get('allow_remote_control') is True):
+                    raise ValueError('Remote desktop disabled. Enable locally in config.json or launch with --remote-control.')
+                if action=='foreground':
+                    return {'message':'Active window checked.','foreground':self.backend.foreground()}
+                if action=='screenshot':
+                    now=time.monotonic()
+                    if now-self.last_capture<0.3: raise ValueError('Capture rate limited. Try again.')
+                    self.last_capture=now
+                    frame=self.backend.screenshot(request.get('live') is True)
+                    return {'message':'Screenshot captured.','screenshot':frame,'foreground':self.backend.foreground()}
+                if request.get('confirm') is not True: raise ValueError('Enable remote input for this session first.')
+                if action=='keyboard':
+                    events=keyboard_events(request); target=self.backend.foreground()
+                    if not target['id'] or request.get('target')!=target: raise ValueError('Active window changed. Refresh the screen or window before typing.')
+                else:
+                    if request.get('bounds')!=list(self.backend.bounds()): raise ValueError('Display layout changed. Refresh screenshot.')
+                    events=pointer_events(request)
+                self.backend.input(events)
+                # Do not log typed text, screenshots or foreground titles.
+                return {'message':'Remote input sent.','foreground':self.backend.foreground()}
             if action in ('app','folder','script'):
                 group={'app':'apps','folder':'folders','script':'scripts'}[action]
                 item=next((i for i in self.cfg[group] if i['id']==ident),None)
@@ -270,14 +302,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200,{'ok':True,'data':result})
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--demo',action='store_true',help='Localhost simulation only; never launches apps.'); p.add_argument('--data-dir',type=Path,default=DATA); p.add_argument('--show-token',action='store_true'); p.add_argument('--port',type=int); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--demo',action='store_true',help='Localhost simulation only; never launches apps.'); p.add_argument('--data-dir',type=Path,default=DATA); p.add_argument('--show-token',action='store_true'); p.add_argument('--port',type=int); p.add_argument('--remote-control',action='store_true',help='Enable screenshot and remote input for this run.'); args=p.parse_args()
     config,token=init_data(args.data_dir)
+    if args.remote_control: config['allow_remote_control']=True
     if args.show_token: print(token); return
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',handlers=[logging.StreamHandler(),logging.FileHandler(args.data_dir/'agent.log',encoding='utf-8')])
     ip='127.0.0.1' if args.demo else tailscale_ip(); port=args.port or config['port']
     c=Controller(config,DemoBackend() if args.demo else WindowsBackend(),args.demo)
     server=Server((ip,port),c,token)
-    print(f'RoBo Remote PC Controller {VERSION}\nOpen http://{ip}:{server.server_port}\nAccess token: {token}\nSettings: {args.data_dir / "config.json"}\nKeep this window running. Press Ctrl+C to stop.',flush=True)
+    print(f'RoBo Remote PC Controller {VERSION}\nOpen http://{ip}:{server.server_port}\nAccess token: {token}\nSettings: {args.data_dir / "config.json"}\nRemote desktop enabled: {c.catalog()["allow_remote_control"]}\nKeep this window running. Press Ctrl+C to stop.',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close()

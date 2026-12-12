@@ -15,6 +15,7 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
+      - run: python -m pip install 'Pillow>=12,<13'
       - name: Unit and API tests
         run: python -m unittest discover -s tests -v
       - name: JavaScript syntax check
@@ -47,6 +48,16 @@ jobs:
               $r = Invoke-RestMethod -Uri 'http://127.0.0.1:18765/api/execute' -Headers $headers -Method Post -ContentType 'application/json' -Body $body
               if (-not $r.ok -or $r.data.message -notlike 'DEMO:*') { throw "Command smoke test failed: $cmd" }
             }
+            $base = 'http://127.0.0.1:18765/api/execute'
+            $body = @{action='screenshot'} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            if (-not $r.data.screenshot.image.StartsWith('data:image/png;base64,') -or -not $r.data.screenshot.demo) { throw 'Screenshot failed' }
+            $body = @{action='keyboard';mode='text';text='Hello';target=@{id='demo';title='Demo window'};confirm=$true} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            if (-not $r.ok) { throw 'Keyboard failed' }
+            $body = @{action='pointer';kind='click';x=0.5;y=0.5;bounds=@(0,0,960,540);confirm=$true} | ConvertTo-Json
+            $r = Invoke-RestMethod -Uri $base -Headers $headers -Method Post -ContentType 'application/json' -Body $body
+            if (-not $r.ok) { throw 'Pointer failed' }
             $r = Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/status' -SkipHttpErrorCheck
             if ($r.StatusCode -ne 401) { throw 'Unauthenticated request was not rejected' }
           } finally {
